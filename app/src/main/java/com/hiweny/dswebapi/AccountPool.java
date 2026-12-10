@@ -217,8 +217,9 @@ public final class AccountPool {
             s.needNewChat = true;
             s.lastError = "消息发送频繁，冷却 " + min + " 分钟";
             Util.log("账号 " + s.name + " 命中限流，冷却 " + min + " 分钟");
+            persist();          // 冷却状态值得落盘
         }
-        persist();
+        // 普通请求只更新内存计数，不写盘：避免每个请求都重写整份账号 JSON
     }
 
     /**

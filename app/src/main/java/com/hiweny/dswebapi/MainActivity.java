@@ -741,7 +741,9 @@ public class MainActivity extends Activity {
                 tvAccounts.setText("尚未添加（到「对话页」底栏上方点「＋ 添加」）");
             } else {
                 AccountSlot a = AccountPool.get().find(AccountVault.activeId(this));
-                tvAccounts.setText(ls.size() + " 个 · 当前：" + (a == null ? "—" : a.name)
+                int ck = 0;
+                for (AccountSlot x : ls) ck += Util.cookieCount(x.cookies);
+                tvAccounts.setText(ls.size() + " 个 · Cookie " + ck + " 条 · 当前：" + (a == null ? "—" : a.name)
                         + " · " + (AccountVault.rotateEnabled(this) ? "轮换开" : "轮换关")
                         + " · 连发上限 " + AccountVault.sendLimit(this));
             }

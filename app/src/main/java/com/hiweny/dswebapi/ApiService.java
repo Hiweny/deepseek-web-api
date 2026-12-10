@@ -251,6 +251,10 @@ public class ApiService extends Service {
             pool.ensureLoaded(c);
             java.util.List<AccountSlot> list = pool.snapshot();
             if (list.isEmpty()) {
+                if (AccountVault.hasStoredData(c)) {
+                    Util.log("本地有账号数据但读取为空，已阻止自动创建覆盖，请把日志反馈给作者");
+                    return;
+                }
                 final AccountSlot s = pool.add("账号 1");
                 AccountVault.setActiveId(c, s.id);
                 new Thread(() -> {

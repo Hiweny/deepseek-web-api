@@ -16,6 +16,7 @@ public final class AccountVault {
     /** localStorage 快照单独存一个文件，避免每次 persist 主列表时重复写几 MB。 */
     private static final String PREF_LS = "dswb_accounts_ls";
     private static final String K_LIST = "list";
+    private static final String K_LIST_BAK = "list_bak";
     private static final String K_ACTIVE = "active";
     private static final String K_ROTATE = "rotate";
     private static final String K_LIMIT = "limit";
@@ -28,31 +29,76 @@ public final class AccountVault {
     }
 
     public static List<AccountSlot> load(Context c) {
+        List<AccountSlot> out = parse(sp(c).getString(K_LIST, ""));
+        if (out.isEmpty()) {
+            // 主副本读不出来（被清空/写坏）时回退到备份，避免整份账号消失
+            List<AccountSlot> bak = parse(sp(c).getString(K_LIST_BAK, ""));
+            if (!bak.isEmpty()) {
+                Util.log("主账号列表为空或损坏，已从备份恢复 " + bak.size() + " 个账号");
+                out = bak;
+            }
+        }
+        int cookies = 0;
+        for (AccountSlot s : out) cookies += Util.cookieCount(s.cookies);
+        Util.log("账号已载入: " + out.size() + " 个 / Cookie 共 " + cookies + " 条");
+        return out;
+    }
+
+    private static List<AccountSlot> parse(String raw) {
         List<AccountSlot> out = new ArrayList<>();
+        if (raw == null || raw.isEmpty()) return out;
         try {
-            String raw = sp(c).getString(K_LIST, "");
-            if (raw != null && !raw.isEmpty()) {
-                JSONArray arr = new JSONArray(raw);
-                for (int i = 0; i < arr.length(); i++) {
-                    JSONObject o = arr.optJSONObject(i);
-                    if (o != null) {
-                        AccountSlot s = AccountSlot.fromJson(o);
-                        if (s.id == null || s.id.isEmpty()) s.id = newId();
-                        out.add(s);
-                    }
+            JSONArray arr = new JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o != null) {
+                    AccountSlot s = AccountSlot.fromJson(o);
+                    if (s.id == null || s.id.isEmpty()) s.id = newId();
+                    out.add(s);
                 }
             }
         } catch (Throwable t) {
-            Util.log("读取账号列表失败: " + t.getMessage());
+            Util.log("解析账号列表失败: " + t.getMessage());
         }
         return out;
     }
 
+    /** 本地是否存过账号数据（用于区分「从未添加」和「读取失败」）。 */
+    public static boolean hasStoredData(Context c) {
+        try {
+            String raw = sp(c).getString(K_LIST, "");
+            return raw != null && !raw.isEmpty();
+        } catch (Throwable t) { return false; }
+    }
+
+    /**
+     * 保存账号列表：commit 同步落盘 + 回读校验 + 保留上一份备份。
+     * 关键数据不能用 apply()，进程被杀时可能丢。
+     */
     public static void save(Context c, List<AccountSlot> list) {
         try {
+            SharedPreferences sp = sp(c);
+            String old = sp.getString(K_LIST, "");
+            if (list.isEmpty() && old != null && !old.isEmpty()) {
+                Util.log("拒绝用空列表覆盖已有账号数据（保护）");
+                return;
+            }
             JSONArray arr = new JSONArray();
             for (AccountSlot s : list) arr.put(s.toJson());
-            sp(c).edit().putString(K_LIST, arr.toString()).apply();
+            String raw = arr.toString();
+
+            SharedPreferences.Editor e = sp.edit();
+            if (old != null && !old.isEmpty()) e.putString(K_LIST_BAK, old);
+            e.putString(K_LIST, raw);
+            boolean ok = e.commit();
+
+            int back = -1;
+            try { back = new JSONArray(sp.getString(K_LIST, "")).length(); } catch (Throwable ignored) {}
+            int cookies = 0;
+            for (AccountSlot s : list) cookies += Util.cookieCount(s.cookies);
+            Util.log("账号已保存: " + list.size() + " 个 / Cookie " + cookies + " 条 / "
+                    + raw.length() + " 字节 / 落盘=" + ok + " / 回读=" + back);
+            if (!ok || back != list.size()) Util.log("警告：账号数据写入不一致，已保留备份");
         } catch (Throwable t) {
             Util.log("保存账号列表失败: " + t.getMessage());
         }
