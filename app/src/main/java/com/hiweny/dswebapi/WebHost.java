@@ -37,6 +37,15 @@ public final class WebHost {
     private static volatile Activity sActivity;
     private static volatile FileChooserHandler sFileChooser;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    /** 每 45 秒轻量探活一次，用于及时发现「被登出」并触发自愈（只读 DOM，不发网络请求）。 */
+    private static final Runnable PROBE_TICK = new Runnable() {
+        @Override public void run() {
+            try {
+                if (sWebView != null && sPageLoaded) DeepSeekController.get().probe();
+            } catch (Throwable ignored) {}
+            MAIN.postDelayed(this, 45000L);
+        }
+    };
 
     private WebHost() {}
 
@@ -66,11 +75,27 @@ public final class WebHost {
                 sWebView = wv;
                 DeepSeekController.get().attach(wv, sBridgeJs, ApiService::onBridgeStatus);
                 wv.loadUrl(DS_URL);
+                MAIN.postDelayed(PROBE_TICK, 45000L);
                 Util.log("WebView 已创建并加载 " + DS_URL);
             } catch (Throwable t) {
                 Util.log("WebView 创建失败: " + t.getMessage());
             }
         });
+    }
+
+    /** 把官网主题切成跟随系统（DeepSeek 用 localStorage + body.dark / body.light 表达主题）。 */
+    public static void applyTheme() {
+        final WebView wv = sWebView;
+        if (wv == null) return;
+        final boolean d = sDark;
+        final String js = "(function(){try{var d=" + (d ? "true" : "false") + ";"
+                + "try{localStorage.setItem('__appKit_@deepseek/chat_themePreference',"
+                + "JSON.stringify({value:d?'dark':'light',__version:'0'}))}catch(e){}"
+                + "try{document.documentElement.setAttribute('data-theme',d?'dark':'light');"
+                + "if(document.body){document.body.classList.toggle('dark',d);"
+                + "document.body.classList.toggle('light',!d)}}catch(e){}"
+                + "}catch(e){}})();";
+        runOnMain(() -> { try { wv.evaluateJavascript(js, null); } catch (Throwable ignored) {} });
     }
 
     public static void setDark(boolean dark) {
@@ -84,6 +109,7 @@ public final class WebHost {
                 else if (Build.VERSION.SDK_INT >= 29) s.setForceDark(dark ? WebSettings.FORCE_DARK_ON : WebSettings.FORCE_DARK_OFF);
             } catch (Throwable ignored) {}
             DeepSeekController.get().setTheme(dark);
+            applyTheme();
         });
     }
 
@@ -187,6 +213,8 @@ public final class WebHost {
                 sPageLoaded = true;
                 DeepSeekController.get().injectBridge();
                 MAIN.postDelayed(() -> DeepSeekController.get().probe(), 350L);
+                MAIN.postDelayed(WebHost::applyTheme, 600L);
+                MAIN.postDelayed(WebHost::applyTheme, 1800L);   // React 渲染完可能覆盖 class，补一次
             }
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 String u = req.getUrl().toString();

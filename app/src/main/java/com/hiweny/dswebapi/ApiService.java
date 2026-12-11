@@ -214,7 +214,13 @@ public class ApiService extends Service {
             if ("probe".equals(type) || "boot".equals(type)) {
                 if (o.has("loggedIn")) lastProbeLoggedIn = o.optBoolean("loggedIn");
                 if (o.has("ready")) lastProbeReady = o.optBoolean("ready");
-                if (lastProbeLoggedIn) ensurePrimaryAccountBound();
+                if (lastProbeLoggedIn) {
+                    ensurePrimaryAccountBound();
+                    repairCookieExpiryOnce();
+                } else {
+                    String u = o.optString("url", "");
+                    if (!u.contains("sign_in") && !u.contains("login")) maybeHealLogin();
+                }
             } else if ("session".equals(type)) {
                 String sid = o.optString("sessionId", "");
                 synchronized (ctxLock) {
@@ -232,6 +238,44 @@ public class ApiService extends Service {
     /* ================= 多账号 ================= */
 
     public static boolean probeLoggedIn() { return lastProbeLoggedIn; }
+
+    private static volatile long sLastHealMs = 0L;
+
+    /** 升级后把已有 Cookie 补上有效期（只做一次），避免继续以会话 Cookie 形式存在。 */
+    private static void repairCookieExpiryOnce() {
+        Context c = sInstance;
+        if (c == null) return;
+        if (Util.prefs(c).getBoolean("cookie_expiry_repaired_v1", false)) return;
+        AccountSlot a = AccountPool.get().find(AccountVault.activeId(c));
+        if (a == null || !a.hasCookie()) return;
+        Util.prefs(c).edit().putBoolean("cookie_expiry_repaired_v1", true).apply();
+        Util.log("已为现有 Cookie 补写 1 年有效期（防止退化成会话 Cookie）");
+        new Thread(() -> AccountSwitcher.refreshCookieExpiry(a.cookies), "cookie-expiry").start();
+    }
+
+    /**
+     * 登录态自愈：页面在对话页却被 probe 判为未登录时，用本机保存的快照重写一次 Cookie 再加载。
+     * 频率限制 5 分钟一次，避免被当成异常刷请求。
+     */
+    private static void maybeHealLogin() {
+        ApiService svc = sInstance;
+        if (svc == null) return;
+        long now = System.currentTimeMillis();
+        if (now - sLastHealMs < 5 * 60_000L) return;
+        AccountSlot a = AccountPool.get().find(AccountVault.activeId(svc));
+        if (a == null || !a.hasCookie()) return;
+        sLastHealMs = now;
+        Util.log("检测到登录态丢失，尝试用快照恢复「" + a.name + "」");
+        new Thread(() -> {
+            try {
+                AccountSwitcher.applyCookies(a.cookies, 5000L);
+                resetProbe();
+                WebHost.loadUrl(AccountSwitcher.URL);
+            } catch (Throwable t) {
+                Util.log("自愈失败: " + t.getMessage());
+            }
+        }, "heal-login").start();
+    }
 
     /** 切换账号前把 probe 结果置未知，避免用旧账号的登录态误判新账号。 */
     public static void resetProbe() {
@@ -328,7 +372,7 @@ public class ApiService extends Service {
     /** 请求结束后约 1.2 秒若无人再来，先把 WebView 切到下一个账号，下次调用零等待。 */
     private void schedulePreSwitch() {
         try {
-            if (!Util.prefs(this).getBoolean("pre_switch", true)) return;
+            if (!Util.prefs(this).getBoolean("pre_switch", false)) return;   // 默认关：频繁后台重载容易被风控当成异常
             if (AccountPool.get().size() <= 1) return;
             if (!AccountVault.rotateEnabled(this)) return;
             uiHandler.removeCallbacks(preSwitchTask);

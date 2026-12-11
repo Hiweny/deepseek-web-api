@@ -61,6 +61,28 @@ public final class AccountSwitcher {
         }
     }
 
+    /**
+     * 原地给当前已有的 Cookie 补写有效期（不清空、不删除），用于把历史遗留的
+     * 会话 Cookie 升级成 1 年持久 Cookie。
+     */
+    public static void refreshCookieExpiry(String cookies) {
+        if (cookies == null || cookies.isEmpty()) return;
+        WebHost.runOnMain(() -> {
+            try {
+                CookieManager cm = CookieManager.getInstance();
+                cm.setAcceptCookie(true);
+                for (String p : cookies.split(";")) {
+                    String t = p.trim();
+                    if (t.isEmpty() || t.indexOf('=') <= 0) continue;
+                    cm.setCookie(URL, t + "; Path=/; Max-Age=31536000; Secure");
+                }
+                cm.flush();
+            } catch (Throwable t) {
+                Util.log("补写 Cookie 有效期失败: " + t.getMessage());
+            }
+        });
+    }
+
     /** 用目标账号的 Cookie 覆盖当前浏览器登录态（空串 = 全清）。 */
     public static void applyCookies(String cookies, long waitMs) {
         final String kvAll = cookies == null ? "" : cookies;
@@ -78,7 +100,9 @@ public final class AccountSwitcher {
                                 if (t.isEmpty()) continue;
                                 int eq = t.indexOf('=');
                                 if (eq <= 0) continue;
-                                cm.setCookie(URL, t + "; Path=/; Secure");
+                                // 必须带 Max-Age：getCookie 只给 name=value，不带属性；不补有效期就会退化成
+                                // 会话 Cookie，WebView 进程一被回收/App 重启就整份登录态消失
+                                cm.setCookie(URL, t + "; Path=/; Max-Age=31536000; Secure");
                             }
                         }
                         cm.flush();
