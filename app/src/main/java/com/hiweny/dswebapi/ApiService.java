@@ -214,12 +214,14 @@ public class ApiService extends Service {
             if ("probe".equals(type) || "boot".equals(type)) {
                 if (o.has("loggedIn")) lastProbeLoggedIn = o.optBoolean("loggedIn");
                 if (o.has("ready")) lastProbeReady = o.optBoolean("ready");
-                if (lastProbeLoggedIn) {
-                    ensurePrimaryAccountBound();
-                    repairCookieExpiryOnce();
-                } else {
-                    String u = o.optString("url", "");
-                    if (!u.contains("sign_in") && !u.contains("login")) maybeHealLogin();
+                if (MULTI_ACCOUNT) {
+                    if (lastProbeLoggedIn) {
+                        ensurePrimaryAccountBound();
+                        repairCookieExpiryOnce();
+                    } else {
+                        String u = o.optString("url", "");
+                        if (!u.contains("sign_in") && !u.contains("login")) maybeHealLogin();
+                    }
                 }
             } else if ("session".equals(type)) {
                 String sid = o.optString("sessionId", "");
@@ -241,8 +243,12 @@ public class ApiService extends Service {
 
     private static volatile long sLastHealMs = 0L;
 
+    /** v1.3.0：多账号整体移除，所有相关路径直接跳过。 */
+    private static final boolean MULTI_ACCOUNT = false;
+
     /** 升级后把已有 Cookie 补上有效期（只做一次），避免继续以会话 Cookie 形式存在。 */
     private static void repairCookieExpiryOnce() {
+        if (!MULTI_ACCOUNT) return;
         Context c = sInstance;
         if (c == null) return;
         if (Util.prefs(c).getBoolean("cookie_expiry_repaired_v1", false)) return;
@@ -258,6 +264,7 @@ public class ApiService extends Service {
      * 频率限制 5 分钟一次，避免被当成异常刷请求。
      */
     private static void maybeHealLogin() {
+        if (!MULTI_ACCOUNT) return;
         ApiService svc = sInstance;
         if (svc == null) return;
         long now = System.currentTimeMillis();
@@ -287,6 +294,7 @@ public class ApiService extends Service {
 
     /** 首次启用多账号时，把当前已登录的 WebView 绑定成「账号 1」，老用户升级后无感。 */
     private static void ensurePrimaryAccountBound() {
+        if (!MULTI_ACCOUNT) return;
         Context c = sInstance;
         if (c == null) return;
         synchronized (AccountPool.get()) {
@@ -371,6 +379,7 @@ public class ApiService extends Service {
 
     /** 请求结束后约 1.2 秒若无人再来，先把 WebView 切到下一个账号，下次调用零等待。 */
     private void schedulePreSwitch() {
+        if (!MULTI_ACCOUNT) return;
         try {
             if (AccountVault.singleMode(this)) return;
             if (!Util.prefs(this).getBoolean("pre_switch", false)) return;   // 默认关：频繁后台重载容易被风控当成异常
@@ -614,7 +623,8 @@ public class ApiService extends Service {
 
         // 多账号轮换：提交前在锁内预占名额（并发请求会被分散到不同账号）
         final AccountPool.Pick pick;
-        boolean rotate = !AccountVault.singleMode(this) && AccountVault.rotateEnabled(this) && AccountPool.get().size() > 1;
+        boolean rotate = MULTI_ACCOUNT && !AccountVault.singleMode(this)
+                && AccountVault.rotateEnabled(this) && AccountPool.get().size() > 1;
         if (rotate) {
             pick = AccountPool.get().acquire();
             if (pick == null || pick.slot == null) {

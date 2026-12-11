@@ -91,7 +91,8 @@ public class MainActivity extends Activity {
         }
         handler.post(attachWebRunnable);
         handler.postDelayed(statsTask, 1500L);
-        AccountPool.get().ensureLoaded(this);
+        AccountVault.wipeLegacy(this);
+        AccountPool.get().clearForTest();
         WebHost.ensure(this, WebHost.loadBridgeJs(this));
     }
 
@@ -201,7 +202,8 @@ public class MainActivity extends Activity {
         webPanel.setVisibility(View.GONE);
         webContainer = new FrameLayout(this);
         webPanel.addView(webContainer, new LinearLayout.LayoutParams(-1, 0, 1f));
-        accountBar = buildAccountBar();      // 放在底栏正上方
+        accountBar = buildAccountBar();
+        accountBar.setVisibility(View.GONE);   // v1.3.0：多账号已移除
         webPanel.addView(accountBar, new LinearLayout.LayoutParams(-1, -2));
         container.addView(webPanel, new FrameLayout.LayoutParams(-1, -1));
         rootView.addView(container, new LinearLayout.LayoutParams(-1, 0, 1f));
@@ -413,42 +415,16 @@ public class MainActivity extends Activity {
         set.addView(makeSwitch("空闲预切换账号", "请求结束后提前切到下一个账号，下次调用零等待（不看对话页时生效）", "pre_switch"));
         col.addView(set);
 
-        // 多账号
+        // 多账号（v1.3.0 已移除）
         LinearLayout accCard = card();
-        accCard.addView(cardTitle("多账号轮换"));
-        tvAccounts = line("账号", "—");
-        accCard.addView(tvAccounts);
-        Switch rot = new Switch(this);
-        rot.setText("启用轮换（严格顺序，用完一个换下一个）");
-        rot.setTextSize(13f);
-        rot.setTextColor(theme.text());
-        rot.setPadding(0, dp(4), 0, dp(4));
-        rot.setChecked(AccountVault.rotateEnabled(this));
-        rot.setOnCheckedChangeListener((b, checked) -> {
-            AccountVault.setRotateEnabled(MainActivity.this, checked);
-            toast(checked ? "轮换已开启：按顺序轮流使用各账号" : "轮换已关闭：只用当前账号");
-            accountSig = "";
-            refreshAccountBar();
-        });
-        accCard.addView(rot);
-        Switch single = new Switch(this);
-        single.setText("单账号模式（只用当前登录，不切换 Cookie，最稳）");
-        single.setTextSize(13f);
-        single.setTextColor(theme.text());
-        single.setPadding(0, dp(4), 0, dp(4));
-        single.setChecked(AccountVault.singleMode(this));
-        single.setOnCheckedChangeListener((b, checked) -> {
-            AccountVault.setSingleMode(MainActivity.this, checked);
-            accountSig = "";
-            refreshAccountBar();
-            toast(checked ? "已切换为单账号模式：不再切换 Cookie，登录态最稳" : "已关闭单账号模式，可以切换账号");
-        });
-        accCard.addView(single);
-        accCard.addView(makeVaultRow("每账号连发次数", "limit"));
-        accCard.addView(makeVaultRow("限流冷却（分钟）", "cooldown"));
-        accCard.addView(rowButtons(new String[][]{
-                {"去对话页管理账号", "goto_accounts"}, {"添加账号", "add_account"}
-        }));
+        accCard.addView(cardTitle("多账号"));
+        TextView accNote = new TextView(this);
+        accNote.setText("v1.3.0 起已移除多账号切换。Android WebView 只能读到 Cookie 的键值，读不到有效期等属性，"
+                + "快照重写必然破坏登录态。现在与 v1.0.9 一致：单账号、单 WebView，直接在「对话页」登录即可。");
+        accNote.setTextSize(12f);
+        accNote.setTextColor(theme.textSub());
+        accNote.setLineSpacing(0, 1.2f);
+        accCard.addView(accNote);
         col.addView(accCard);
 
         // 操作
@@ -858,43 +834,8 @@ public class MainActivity extends Activity {
     }
 
     private void refreshAccountBar() {
-        if (accountChips == null) return;
-        if (accountBar != null) {
-            accountBar.setVisibility(AccountVault.singleMode(this) ? View.GONE : View.VISIBLE);
-        }
-        if (AccountVault.singleMode(this)) return;
-        AccountPool.get().ensureLoaded(this);
-        String sig = accountSignature();
-        if (sig.equals(accountSig)) return;
-        accountSig = sig;
-        accountChips.removeAllViews();
-
-        String activeId = AccountVault.activeId(this);
-        for (final AccountSlot s : AccountPool.get().snapshot()) {
-            boolean active = s.id.equals(activeId);
-            String label = s.name;
-            if (!s.enabled) label += " · 停用";
-            else if (s.inCooldown()) label += " · 冷却 " + AccountSlot.fmtLeft(s.cooldownLeftSec());
-            else if (!s.loggedIn) label += " · 未保存登录";
-            else label += " · " + s.sentInSession + "/" + AccountVault.sendLimit(this);
-            TextView chip = makeChip(label, active);
-            chip.setOnClickListener(v -> onChipTap(s));
-            chip.setOnLongClickListener(v -> { showAccountMenu(s); return true; });
-            accountChips.addView(chip);
-        }
-
-        TextView add = makeChip(addingMode ? "＋ 登录中…" : "＋ 添加", false);
-        add.setOnClickListener(v -> { if (!addingMode) addAccountFlow(); });
-        accountChips.addView(add);
-
-        if (addingMode) {
-            TextView save = makeChip("保存登录", true);
-            save.setOnClickListener(v -> confirmSaveLogin());
-            accountChips.addView(save);
-            TextView cancel = makeChip("取消", false);
-            cancel.setOnClickListener(v -> cancelAdd());
-            accountChips.addView(cancel);
-        }
+        // v1.3.0：多账号已移除，账号栏常驻隐藏
+        if (accountBar != null) accountBar.setVisibility(View.GONE);
     }
 
     private void onChipTap(final AccountSlot s) {

@@ -105,6 +105,20 @@ public final class AccountVault {
         }
     }
 
+    /** v1.3.0：多账号移除后，一次性清掉遗留的账号快照（不影响 WebView 当前登录态）。 */
+    public static void wipeLegacy(Context c) {
+        try {
+            if (sp(c).getBoolean("multi_removed_v130", false)) return;
+            sp(c).edit().clear().commit();
+            sp(c).edit().putBoolean("multi_removed_v130", true).commit();
+            c.getApplicationContext().getSharedPreferences(PREF_LS, Context.MODE_PRIVATE)
+                    .edit().clear().commit();
+            Util.log("多账号已移除：已清理遗留账号快照，当前为单账号模式");
+        } catch (Throwable t) {
+            Util.log("清理遗留账号数据失败: " + t.getMessage());
+        }
+    }
+
     public static String activeId(Context c) { return sp(c).getString(K_ACTIVE, ""); }
     public static void setActiveId(Context c, String id) { sp(c).edit().putString(K_ACTIVE, id == null ? "" : id).apply(); }
 

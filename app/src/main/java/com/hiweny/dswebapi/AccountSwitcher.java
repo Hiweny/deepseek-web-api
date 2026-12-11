@@ -18,6 +18,12 @@ import java.util.concurrent.TimeUnit;
  *   4. 重新加载 chat.deepseek.com，等待 probe 报「已登录」。
  */
 public final class AccountSwitcher {
+    /**
+     * v1.3.0：多账号整体移除。
+     * Cookie 快照切换在 Android WebView 上不可靠（getCookie 不带属性，重写后必然丢状态），
+     * 这里做成硬开关，任何残留调用都不会再动浏览器 Cookie。
+     */
+    private static final boolean ENABLED = false;
     public static final String URL = "https://chat.deepseek.com/";
     private static final long COOKIE_WAIT_MS = 5000L;
     private static final long STORAGE_WAIT_MS = 2000L;
@@ -26,6 +32,7 @@ public final class AccountSwitcher {
 
     /** 读取当前 WebView 在 chat.deepseek.com 下的完整 Cookie 串（含 httpOnly）。 */
     public static String readCookies() {
+        if (!ENABLED) return "";
         final String[] out = {""};
         final CountDownLatch l = new CountDownLatch(1);
         WebHost.runOnMain(() -> {
@@ -66,6 +73,7 @@ public final class AccountSwitcher {
      * 会话 Cookie 升级成 1 年持久 Cookie。
      */
     public static void refreshCookieExpiry(String cookies) {
+        if (!ENABLED) return;
         if (cookies == null || cookies.isEmpty()) return;
         WebHost.runOnMain(() -> {
             try {
@@ -88,6 +96,7 @@ public final class AccountSwitcher {
      * 返回 true 表示「已清空 + 已写入 + 回读能对上关键 Cookie」。
      */
     public static boolean applyCookies(String cookies, long waitMs) {
+        if (!ENABLED) return false;
         final String kvAll = cookies == null ? "" : cookies;
         final boolean[] ok = {false};
         final CountDownLatch l = new CountDownLatch(1);
@@ -162,6 +171,7 @@ public final class AccountSwitcher {
 
     /** 读取当前页面的 localStorage（base64(JSON)）；超过 2MB 视为不可用，返回空串。 */
     public static String readStorage() {
+        if (!ENABLED) return "";
         final String[] out = {""};
         final CountDownLatch l = new CountDownLatch(1);
         WebHost.runOnMain(() -> {
@@ -187,6 +197,7 @@ public final class AccountSwitcher {
 
     /** 用快照覆盖当前页面的 localStorage；b64 为空则清空。 */
     public static void writeStorage(String b64, long waitMs) {
+        if (!ENABLED) return;
         final String data = b64 == null ? "" : b64;
         final CountDownLatch l = new CountDownLatch(1);
         WebHost.runOnMain(() -> {
@@ -249,6 +260,7 @@ public final class AccountSwitcher {
      * 返回 true 表示页面已就绪且登录态有效。
      */
     public static boolean switchTo(AccountSlot target, AccountSlot current, long timeoutMs) {
+        if (!ENABLED) return false;
         if (target == null) return false;
 
         if (!target.hasCookie()) {
@@ -297,6 +309,7 @@ public final class AccountSwitcher {
 
     /** 准备手动登录一个新账号：清空所有登录痕迹并回到登录页。 */
     public static void prepareForLogin() {
+        if (!ENABLED) return;
         applyCookies("", COOKIE_WAIT_MS);
         writeStorage("", STORAGE_WAIT_MS);
         ApiService.resetProbe();
