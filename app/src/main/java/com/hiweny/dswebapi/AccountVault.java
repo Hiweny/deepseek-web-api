@@ -21,6 +21,7 @@ public final class AccountVault {
     private static final String K_ROTATE = "rotate";
     private static final String K_LIMIT = "limit";
     private static final String K_COOLDOWN = "cooldown";
+    private static final String K_SINGLE = "single_mode";
 
     private AccountVault() {}
 
@@ -106,6 +107,10 @@ public final class AccountVault {
 
     public static String activeId(Context c) { return sp(c).getString(K_ACTIVE, ""); }
     public static void setActiveId(Context c, String id) { sp(c).edit().putString(K_ACTIVE, id == null ? "" : id).apply(); }
+
+    /** 单账号模式：完全不切 Cookie、不轮换，登录态交给 WebView 自己维护（最稳）。 */
+    public static boolean singleMode(Context c) { return sp(c).getBoolean(K_SINGLE, false); }
+    public static void setSingleMode(Context c, boolean v) { sp(c).edit().putBoolean(K_SINGLE, v).apply(); }
 
     public static boolean rotateEnabled(Context c) { return sp(c).getBoolean(K_ROTATE, true); }
     public static void setRotateEnabled(Context c, boolean v) { sp(c).edit().putBoolean(K_ROTATE, v).apply(); }

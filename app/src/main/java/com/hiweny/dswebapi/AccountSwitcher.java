@@ -83,9 +83,13 @@ public final class AccountSwitcher {
         });
     }
 
-    /** 用目标账号的 Cookie 覆盖当前浏览器登录态（空串 = 全清）。 */
-    public static void applyCookies(String cookies, long waitMs) {
+    /**
+     * 用目标账号的 Cookie 覆盖当前浏览器登录态（空串 = 全清）。
+     * 返回 true 表示「已清空 + 已写入 + 回读能对上关键 Cookie」。
+     */
+    public static boolean applyCookies(String cookies, long waitMs) {
         final String kvAll = cookies == null ? "" : cookies;
+        final boolean[] ok = {false};
         final CountDownLatch l = new CountDownLatch(1);
         WebHost.runOnMain(() -> {
             final CookieManager cm = CookieManager.getInstance();
@@ -115,13 +119,18 @@ public final class AccountSwitcher {
                             String now = cm.getCookie(URL);
                             int got = Util.cookieCount(now);
                             int want = Util.cookieCount(kvAll);
-                            if (want > 0) {
-                                if (got < want) Util.log("警告：Cookie 写回 " + want + " 条但只回读到 " + got + " 条（可能被服务端拒绝或写入失败）");
-                                else Util.log("Cookie 写回 " + want + " 条，回读 " + got + " 条");
+                            String key = firstPair(kvAll);
+                            boolean matched = key.isEmpty() || containsPair(now, key);
+                            ok[0] = kvAll.isEmpty() || (got > 0 && matched);
+                            if (want > 0 && !ok[0]) {
+                                Util.log("警告：Cookie 写回 " + want + " 条，回读 " + got + " 条，关键项 "
+                                        + (matched ? "匹配" : "缺失"));
+                            } else if (want > 0) {
+                                Util.log("Cookie 写回 " + want + " 条，回读 " + got + " 条（已确认）");
                             }
                         } catch (Throwable ignored) {}
                         l.countDown();
-                    }, 260);
+                    }, 300);
                 });
             } catch (Throwable t) {
                 Util.log("清空 Cookie 失败: " + t.getMessage());
@@ -129,6 +138,26 @@ public final class AccountSwitcher {
             }
         });
         try { l.await(waitMs, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
+        return ok[0];
+    }
+
+    private static String firstPair(String all) {
+        if (all == null || all.isEmpty()) return "";
+        for (String p : all.split(";")) {
+            String t = p.trim();
+            if (t.isEmpty() || t.indexOf('=') <= 0) continue;
+            if (t.length() > 400) t = t.substring(0, 400);   // 只用作特征比对
+            return t;
+        }
+        return "";
+    }
+
+    private static boolean containsPair(String all, String one) {
+        if (all == null || one == null || one.isEmpty()) return false;
+        for (String p : all.split(";")) {
+            if (p.trim().equals(one)) return true;
+        }
+        return false;
     }
 
     /** 读取当前页面的 localStorage（base64(JSON)）；超过 2MB 视为不可用，返回空串。 */
@@ -198,13 +227,21 @@ public final class AccountSwitcher {
 
     /** 等待页面重新加载并 probe 出「已登录」。 */
     public static boolean awaitReady(long timeoutMs) {
+        return awaitReady(-1L, timeoutMs);
+    }
+
+    /**
+     * 等待「确实重新加载过（loadSeq 前进）」且 probe 出已登录。
+     * beforeSeq < 0 表示不要求重新加载（只探活）。
+     */
+    public static boolean awaitReady(long beforeSeq, long timeoutMs) {
         long end = System.currentTimeMillis() + Math.max(1000L, timeoutMs);
         while (System.currentTimeMillis() < end) {
-            if (WebHost.isReady() && ApiService.probeLoggedIn()) return true;
+            if (WebHost.loadSeq() > beforeSeq && WebHost.isReady() && ApiService.probeLoggedIn()) return true;
             if (Thread.currentThread().isInterrupted()) return false;
             try { Thread.sleep(200L); } catch (InterruptedException e) { return false; }
         }
-        return WebHost.isReady() && ApiService.probeLoggedIn();
+        return WebHost.loadSeq() > beforeSeq && WebHost.isReady() && ApiService.probeLoggedIn();
     }
 
     /**
@@ -213,38 +250,49 @@ public final class AccountSwitcher {
      */
     public static boolean switchTo(AccountSlot target, AccountSlot current, long timeoutMs) {
         if (target == null) return false;
-        if (current != null && current != target) {
-            snapshot(current);
-            current.storage = readStorage();   // 保存旧账号的 localStorage
-            android.content.Context c = AccountPool.get().ctx();
-            if (c != null) AccountVault.saveStorage(c, current.id, current.storage);
-        }
 
         if (!target.hasCookie()) {
-            // 尚未绑定登录态的账号：清空后让用户手动登录
+            // 没绑定登录态的账号：清空后让用户手动登录
+            if (current != null && current != target && current.hasCookie()) snapshot(current);
             prepareForLogin();
             return true;
         }
-        applyCookies(target.cookies, COOKIE_WAIT_MS);
-        // 刻意不碰 localStorage：
-        //  1) 登录态在 httpOnly Cookie 里，localStorage 只是前端缓存；
-        //  2) 它可能存着会轮换的会话 token，恢复旧值反而会被服务端判为无效；
-        //  3) 清空它也可能连带清掉登录相关信息。
-        // 切号后让页面按新 Cookie 自己重建即可（v1.1.0 的稳定行为）。
+
+        // 只有当前账号本身有快照时才回落写，避免把「页面上的别的账号」状态写进去
+        if (current != null && current != target && current.hasCookie()) snapshot(current);
+
+        boolean applied = applyCookies(target.cookies, COOKIE_WAIT_MS);
+        if (!applied) Util.log("切换警告：Cookie 未能完整写入「" + target.name + "」");
+
         ApiService.resetProbe();
+        long before = WebHost.loadSeq();
         WebHost.loadUrl(URL);
-        boolean ok = awaitReady(Math.min(timeoutMs, 15000L));
-        if (!ok && target.hasCookie()) {
-            Util.log("切换后未检测到登录，重试一次（重写 Cookie 再加载）");
+        boolean ok = awaitReady(before, Math.min(timeoutMs, 18000L));
+
+        if (!ok) {
+            Util.log("切换后未确认生效，重试一次");
             applyCookies(target.cookies, COOKIE_WAIT_MS);
             ApiService.resetProbe();
+            long before2 = WebHost.loadSeq();
             WebHost.loadUrl(URL);
-            ok = awaitReady(Math.max(12000L, timeoutMs / 2));
+            ok = awaitReady(before2, Math.max(10000L, timeoutMs / 2));
         }
-        target.loggedIn = ok;
-        if (ok) target.lastLoginAt = System.currentTimeMillis();
-        Util.log("切换到账号 " + target.name + " → " + (ok ? "已登录" : "未登录/超时"));
-        return ok;
+
+        if (!ok) {
+            // 回滚：不让页面停在别的账号、却把 activeId 指到目标账号
+            if (current != null && current != target && current.hasCookie()) {
+                Util.log("切换失败，回滚到「" + current.name + "」");
+                applyCookies(current.cookies, COOKIE_WAIT_MS);
+                WebHost.loadUrl(URL);
+            }
+            target.loggedIn = false;
+            return false;
+        }
+
+        target.loggedIn = true;
+        target.lastLoginAt = System.currentTimeMillis();
+        Util.log("已切换到账号「" + target.name + "」");
+        return true;
     }
 
     /** 准备手动登录一个新账号：清空所有登录痕迹并回到登录页。 */

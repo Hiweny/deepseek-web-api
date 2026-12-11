@@ -34,6 +34,8 @@ public final class WebHost {
     private static volatile String sBridgeJs = "";
     private static volatile boolean sDark = false;
     private static volatile boolean sPageLoaded = false;
+    /** 每次 onPageFinished 自增，切换账号时用它确认「确实重新加载过」，而不是复用了旧页面。 */
+    private static volatile long sLoadSeq = 0L;
     private static volatile Activity sActivity;
     private static volatile FileChooserHandler sFileChooser;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -55,6 +57,7 @@ public final class WebHost {
 
     public static WebView get() { return sWebView; }
     public static boolean isReady() { return sWebView != null && sPageLoaded; }
+    public static long loadSeq() { return sLoadSeq; }
     public static void setActivity(Activity a) { sActivity = a; }
     public static void setFileChooser(FileChooserHandler h) { sFileChooser = h; }
 
@@ -211,6 +214,7 @@ public final class WebHost {
                 super.onPageFinished(view, url);
                 Util.log("页面加载完成: " + url);
                 sPageLoaded = true;
+                sLoadSeq++;
                 DeepSeekController.get().injectBridge();
                 MAIN.postDelayed(() -> DeepSeekController.get().probe(), 350L);
                 MAIN.postDelayed(WebHost::applyTheme, 600L);

@@ -431,6 +431,19 @@ public class MainActivity extends Activity {
             refreshAccountBar();
         });
         accCard.addView(rot);
+        Switch single = new Switch(this);
+        single.setText("单账号模式（只用当前登录，不切换 Cookie，最稳）");
+        single.setTextSize(13f);
+        single.setTextColor(theme.text());
+        single.setPadding(0, dp(4), 0, dp(4));
+        single.setChecked(AccountVault.singleMode(this));
+        single.setOnCheckedChangeListener((b, checked) -> {
+            AccountVault.setSingleMode(MainActivity.this, checked);
+            accountSig = "";
+            refreshAccountBar();
+            toast(checked ? "已切换为单账号模式：不再切换 Cookie，登录态最稳" : "已关闭单账号模式，可以切换账号");
+        });
+        accCard.addView(single);
         accCard.addView(makeVaultRow("每账号连发次数", "limit"));
         accCard.addView(makeVaultRow("限流冷却（分钟）", "cooldown"));
         accCard.addView(rowButtons(new String[][]{
@@ -846,6 +859,10 @@ public class MainActivity extends Activity {
 
     private void refreshAccountBar() {
         if (accountChips == null) return;
+        if (accountBar != null) {
+            accountBar.setVisibility(AccountVault.singleMode(this) ? View.GONE : View.VISIBLE);
+        }
+        if (AccountVault.singleMode(this)) return;
         AccountPool.get().ensureLoaded(this);
         String sig = accountSignature();
         if (sig.equals(accountSig)) return;
@@ -881,6 +898,7 @@ public class MainActivity extends Activity {
     }
 
     private void onChipTap(final AccountSlot s) {
+        if (AccountVault.singleMode(this)) { toast("单账号模式已开启，请到控制台关闭后再切号"); return; }
         if (addingMode) { toast("请先点「保存登录」或「取消」，再切换账号"); return; }
         final String activeId = AccountVault.activeId(this);
         if (s.id.equals(activeId)) { toast("当前已是「" + s.name + "」"); return; }
@@ -894,8 +912,7 @@ public class MainActivity extends Activity {
                 handler.post(() -> { toast("已切换到「" + s.name + "」"); accountSig = ""; refreshAccountBar(); });
             } else {
                 handler.post(() -> {
-                    toast("「" + s.name + "」登录态失效，长按它选「重新登录」");
-                    s.loggedIn = false;
+                    toast("切换失败，已恢复到原账号。可长按「" + s.name + "」选「重新登录」");
                     accountSig = "";
                     refreshAccountBar();
                 });

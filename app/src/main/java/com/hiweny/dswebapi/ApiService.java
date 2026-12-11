@@ -372,6 +372,7 @@ public class ApiService extends Service {
     /** 请求结束后约 1.2 秒若无人再来，先把 WebView 切到下一个账号，下次调用零等待。 */
     private void schedulePreSwitch() {
         try {
+            if (AccountVault.singleMode(this)) return;
             if (!Util.prefs(this).getBoolean("pre_switch", false)) return;   // 默认关：频繁后台重载容易被风控当成异常
             if (AccountPool.get().size() <= 1) return;
             if (!AccountVault.rotateEnabled(this)) return;
@@ -613,7 +614,7 @@ public class ApiService extends Service {
 
         // 多账号轮换：提交前在锁内预占名额（并发请求会被分散到不同账号）
         final AccountPool.Pick pick;
-        boolean rotate = AccountVault.rotateEnabled(this) && AccountPool.get().size() > 1;
+        boolean rotate = !AccountVault.singleMode(this) && AccountVault.rotateEnabled(this) && AccountPool.get().size() > 1;
         if (rotate) {
             pick = AccountPool.get().acquire();
             if (pick == null || pick.slot == null) {
