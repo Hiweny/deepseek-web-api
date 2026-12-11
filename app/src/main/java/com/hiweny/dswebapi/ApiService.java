@@ -52,7 +52,6 @@ public class ApiService extends Service {
     private static final AtomicInteger okCalls = new AtomicInteger(0);
     private static volatile String lastCallInfo = "—";
     /** 最近一次请求由哪个账号承接（UI 展示用）。 */
-    private static volatile String lastAccountInfo = "";
     private static volatile boolean lastProbeLoggedIn = false, lastProbeReady = false;
 
     // 会话上下文监控（估算 tokens）：跟踪当前官网会话累计上下文，达阈值自动轮换
@@ -214,15 +213,6 @@ public class ApiService extends Service {
             if ("probe".equals(type) || "boot".equals(type)) {
                 if (o.has("loggedIn")) lastProbeLoggedIn = o.optBoolean("loggedIn");
                 if (o.has("ready")) lastProbeReady = o.optBoolean("ready");
-                if (MULTI_ACCOUNT) {
-                    if (lastProbeLoggedIn) {
-                        ensurePrimaryAccountBound();
-                        repairCookieExpiryOnce();
-                    } else {
-                        String u = o.optString("url", "");
-                        if (!u.contains("sign_in") && !u.contains("login")) maybeHealLogin();
-                    }
-                }
             } else if ("session".equals(type)) {
                 String sid = o.optString("sessionId", "");
                 synchronized (ctxLock) {
@@ -242,89 +232,6 @@ public class ApiService extends Service {
     public static boolean probeLoggedIn() { return lastProbeLoggedIn; }
 
     private static volatile long sLastHealMs = 0L;
-
-    /** v1.3.0：多账号整体移除，所有相关路径直接跳过。 */
-    private static final boolean MULTI_ACCOUNT = false;
-
-    /** 升级后把已有 Cookie 补上有效期（只做一次），避免继续以会话 Cookie 形式存在。 */
-    private static void repairCookieExpiryOnce() {
-        if (!MULTI_ACCOUNT) return;
-        Context c = sInstance;
-        if (c == null) return;
-        if (Util.prefs(c).getBoolean("cookie_expiry_repaired_v1", false)) return;
-        AccountSlot a = AccountPool.get().find(AccountVault.activeId(c));
-        if (a == null || !a.hasCookie()) return;
-        Util.prefs(c).edit().putBoolean("cookie_expiry_repaired_v1", true).apply();
-        Util.log("已为现有 Cookie 补写 1 年有效期（防止退化成会话 Cookie）");
-        new Thread(() -> AccountSwitcher.refreshCookieExpiry(a.cookies), "cookie-expiry").start();
-    }
-
-    /**
-     * 登录态自愈：页面在对话页却被 probe 判为未登录时，用本机保存的快照重写一次 Cookie 再加载。
-     * 频率限制 5 分钟一次，避免被当成异常刷请求。
-     */
-    private static void maybeHealLogin() {
-        if (!MULTI_ACCOUNT) return;
-        ApiService svc = sInstance;
-        if (svc == null) return;
-        long now = System.currentTimeMillis();
-        if (now - sLastHealMs < 5 * 60_000L) return;
-        AccountSlot a = AccountPool.get().find(AccountVault.activeId(svc));
-        if (a == null || !a.hasCookie()) return;
-        sLastHealMs = now;
-        Util.log("检测到登录态丢失，尝试用快照恢复「" + a.name + "」");
-        new Thread(() -> {
-            try {
-                AccountSwitcher.applyCookies(a.cookies, 5000L);
-                resetProbe();
-                WebHost.loadUrl(AccountSwitcher.URL);
-            } catch (Throwable t) {
-                Util.log("自愈失败: " + t.getMessage());
-            }
-        }, "heal-login").start();
-    }
-
-    /** 切换账号前把 probe 结果置未知，避免用旧账号的登录态误判新账号。 */
-    public static void resetProbe() {
-        lastProbeLoggedIn = false;
-        lastProbeReady = false;
-    }
-
-    public static String lastAccountName() { return lastAccountInfo; }
-
-    /** 首次启用多账号时，把当前已登录的 WebView 绑定成「账号 1」，老用户升级后无感。 */
-    private static void ensurePrimaryAccountBound() {
-        if (!MULTI_ACCOUNT) return;
-        Context c = sInstance;
-        if (c == null) return;
-        synchronized (AccountPool.get()) {
-        try {
-            AccountPool pool = AccountPool.get();
-            pool.ensureLoaded(c);
-            java.util.List<AccountSlot> list = pool.snapshot();
-            if (list.isEmpty()) {
-                if (AccountVault.hasStoredData(c)) {
-                    Util.log("本地有账号数据但读取为空，已阻止自动创建覆盖，请把日志反馈给作者");
-                    return;
-                }
-                final AccountSlot s = pool.add("账号 1");
-                AccountVault.setActiveId(c, s.id);
-                new Thread(() -> {
-                    AccountSwitcher.bindCurrent(s);
-                    AccountPool.get().persist();
-                    Util.log("首次启用多账号：当前登录态已绑定为「账号 1」");
-                }, "bind-primary").start();
-                return;
-            }
-            String active = AccountVault.activeId(c);
-            if (active == null || active.isEmpty() || pool.find(active) == null) {
-                AccountVault.setActiveId(c, list.get(0).id);
-            }
-        } catch (Throwable t) {
-            Util.log("绑定主账号失败: " + t.getMessage());
-        }
-        }
-    }
 
     /* ================= 会话上下文监控 ================= */
 
@@ -373,46 +280,6 @@ public class ApiService extends Service {
     /** 单请求图片附件数量上限（0=不限；网页端实测成功 40 张、失败 52 张，默认取 40）。 */
     private int maxRefImages() {
         return Math.max(0, Util.prefs(this).getInt("max_ref_images", 40));
-    }
-
-    /* ================= 空闲预切换（把切换耗时藏到下一次请求之前） ================= */
-
-    /** 请求结束后约 1.2 秒若无人再来，先把 WebView 切到下一个账号，下次调用零等待。 */
-    private void schedulePreSwitch() {
-        if (!MULTI_ACCOUNT) return;
-        try {
-            if (AccountVault.singleMode(this)) return;
-            if (!Util.prefs(this).getBoolean("pre_switch", false)) return;   // 默认关：频繁后台重载容易被风控当成异常
-            if (AccountPool.get().size() <= 1) return;
-            if (!AccountVault.rotateEnabled(this)) return;
-            uiHandler.removeCallbacks(preSwitchTask);
-            uiHandler.postDelayed(preSwitchTask, 1200L);
-        } catch (Throwable ignored) {}
-    }
-
-    private final Runnable preSwitchTask = new Runnable() {
-        @Override public void run() {
-            new Thread(() -> doPreSwitch(), "pre-switch").start();
-        }
-    };
-
-    private void doPreSwitch() {
-            try {
-                if (inflight.get() > 0) return;
-                if (MainActivity.isWebVisible()) return;
-                if (DeepSeekController.get().isBusy()) return;
-                AccountSlot next = AccountPool.get().predict();
-                if (next == null) return;
-                String active = AccountVault.activeId(ApiService.this);
-                if (next.id.equals(active)) return;
-                AccountSlot cur = AccountPool.get().find(active);
-                if (AccountSwitcher.switchTo(next, cur, 25000L)) {
-                    AccountVault.setActiveId(ApiService.this, next.id);
-                    Util.log("空闲预切换完成 → " + next.name + "（下次请求零等待）");
-                }
-            } catch (Throwable t) {
-                Util.log("预切换失败: " + t.getMessage());
-            }
     }
 
     /** 网页端「消息发送频繁 / 稍后再试」这类限流提示。 */
@@ -559,10 +426,6 @@ public class ApiService extends Service {
         o.put("ok_calls", okCalls.get());
         o.put("endpoint", "http://127.0.0.1:" + port() + "/v1");
         o.put("prompt_limit_chars", maxPromptChars());
-        o.put("accounts", AccountPool.get().size());
-        o.put("rotate", AccountVault.rotateEnabled(this));
-        AccountSlot as = AccountPool.get().find(AccountVault.activeId(this));
-        o.put("active_account", as == null ? "" : as.name);
         boolean lan = Util.prefs(this).getBoolean("lan_enabled", false);
         o.put("lan_enabled", lan);
         o.put("lan_url", lan && !Util.lanIp().isEmpty() ? "http://" + Util.lanIp() + ":" + port() + "/v1" : "");
@@ -621,54 +484,13 @@ public class ApiService extends Service {
         else if (model.toLowerCase().contains("reasoner") || model.toLowerCase().contains("think")) thinking = "on";
         DeepSeekController.get().configure(thinking, search);
 
-        // 多账号轮换：提交前在锁内预占名额（并发请求会被分散到不同账号）
-        final AccountPool.Pick pick;
-        boolean rotate = MULTI_ACCOUNT && !AccountVault.singleMode(this)
-                && AccountVault.rotateEnabled(this) && AccountPool.get().size() > 1;
-        if (rotate) {
-            pick = AccountPool.get().acquire();
-            if (pick == null || pick.slot == null) {
-                int left = AccountPool.get().minCooldownLeftSec();
-                String msg = (pick != null && pick.allCooling)
-                        ? "所有账号都在冷却中（最早 " + left + " 秒后恢复）"
-                        : "没有可用账号：请先在「对话页」添加并登录账号";
-                try { res.sendJson(429, errJson(msg, "rate_limit_error")); } catch (Exception ignored) {}
-                return;
-            }
-        } else {
-            pick = null;
-        }
-
         inflight.incrementAndGet();
         totalCalls.incrementAndGet();
         final long t0 = System.currentTimeMillis();
         updateNotification();
 
-        final boolean[] settled = {false};
         chatExec.submit(() -> {
             try {
-                // 多账号轮换：先把 WebView 切到本次分配到的账号（会重载页面，必须在发送前完成）
-                if (pick != null && pick.slot != null) {
-                    AccountSlot cur = AccountPool.get().find(AccountVault.activeId(ApiService.this));
-                    boolean okAcc = (cur == pick.slot)
-                            ? AccountSwitcher.awaitReady(15000L)
-                            : AccountSwitcher.switchTo(pick.slot, cur, 25000L);
-                    if (okAcc) AccountVault.setActiveId(ApiService.this, pick.slot.id);
-                    if (!okAcc) {
-                        settled[0] = true;
-                        AccountPool.get().release(pick.slot, false, false);
-                        lastCallInfo = "账号 " + pick.slot.name + " 登录态失效";
-                        try {
-                            res.sendJson(502, errJson("账号「" + pick.slot.name + "」登录态失效，请到「对话页」重新登录该账号", "server_error"));
-                        } catch (Exception ignored) {}
-                        return;
-                    }
-                    if (pick.needNewChat) {
-                        try { DeepSeekController.get().newChat(); Thread.sleep(300L); } catch (Exception ignored) {}
-                    }
-                    lastAccountInfo = pick.slot.name;
-                    Util.log("本次请求使用账号: " + pick.slot.name + (pick.needNewChat ? "（已新开对话）" : ""));
-                }
                 // 附件：逐个注入官网，等待上传/解析
                 for (PromptBuilder.Attachment a : pb.attachments) {
                     JSONObject r = DeepSeekController.get().attachFile(a.name, a.mime, a.base64, 150);
@@ -685,11 +507,6 @@ public class ApiService extends Service {
                 try { res.sendJson(500, errJson(e.getMessage(), "server_error")); } catch (Exception ignored) {}
             } finally {
                 if (!stream) { try { res.close(); } catch (Exception ignored) {} }
-                if (pick != null && pick.slot != null && !settled[0]) {
-                    boolean rl = lookRateLimited(lastCallInfo);
-                    AccountPool.get().release(pick.slot, !rl, rl);
-                    schedulePreSwitch();
-                }
                 inflight.decrementAndGet();
                 updateNotification();
             }

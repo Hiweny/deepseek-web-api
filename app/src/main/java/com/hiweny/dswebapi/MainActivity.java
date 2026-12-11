@@ -24,7 +24,6 @@ import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
@@ -47,11 +46,6 @@ public class MainActivity extends Activity {
     private ScrollView controlScroll;
     private LinearLayout webPanel;
     private FrameLayout webContainer;
-    private LinearLayout accountBar, accountChips;
-    private TextView tvAccounts;
-    private boolean addingMode = false;
-    private String pendingAddId = "";
-    private String accountSig = "";
     private View controlPanel;
     private int currentTab = TAB_CONTROL;
 
@@ -91,8 +85,6 @@ public class MainActivity extends Activity {
         }
         handler.post(attachWebRunnable);
         handler.postDelayed(statsTask, 1500L);
-        AccountVault.wipeLegacy(this);
-        AccountPool.get().clearForTest();
         WebHost.ensure(this, WebHost.loadBridgeJs(this));
     }
 
@@ -202,9 +194,6 @@ public class MainActivity extends Activity {
         webPanel.setVisibility(View.GONE);
         webContainer = new FrameLayout(this);
         webPanel.addView(webContainer, new LinearLayout.LayoutParams(-1, 0, 1f));
-        accountBar = buildAccountBar();
-        accountBar.setVisibility(View.GONE);   // v1.3.0：多账号已移除
-        webPanel.addView(accountBar, new LinearLayout.LayoutParams(-1, -2));
         container.addView(webPanel, new FrameLayout.LayoutParams(-1, -1));
         rootView.addView(container, new LinearLayout.LayoutParams(-1, 0, 1f));
         rootView.addView(buildBottomNav(), new LinearLayout.LayoutParams(-1, -2));
@@ -414,18 +403,6 @@ public class MainActivity extends Activity {
         set.addView(makeSwitch("允许局域网访问", "同 WiFi 下其它设备可调用本机接口；仅建议在可信网络开启", "lan_enabled"));
         set.addView(makeSwitch("空闲预切换账号", "请求结束后提前切到下一个账号，下次调用零等待（不看对话页时生效）", "pre_switch"));
         col.addView(set);
-
-        // 多账号（v1.3.0 已移除）
-        LinearLayout accCard = card();
-        accCard.addView(cardTitle("多账号"));
-        TextView accNote = new TextView(this);
-        accNote.setText("v1.3.0 起已移除多账号切换。Android WebView 只能读到 Cookie 的键值，读不到有效期等属性，"
-                + "快照重写必然破坏登录态。现在与 v1.0.9 一致：单账号、单 WebView，直接在「对话页」登录即可。");
-        accNote.setTextSize(12f);
-        accNote.setTextColor(theme.textSub());
-        accNote.setLineSpacing(0, 1.2f);
-        accCard.addView(accNote);
-        col.addView(accCard);
 
         // 操作
         LinearLayout act = card();
@@ -652,8 +629,6 @@ public class MainActivity extends Activity {
             case "battery": requestBatteryWhitelist(); break;
             case "notif": requestNotifPermission(); break;
             case "clearlog": Util.clearLog(); refreshStats(); toast("日志已清空"); break;
-            case "goto_accounts": switchTab(TAB_WEB); toast("底栏上方就是账号栏，点「＋ 添加」新增"); break;
-            case "add_account": switchTab(TAB_WEB); handler.postDelayed(this::addAccountFlow, 250); break;
             case "copy_lan": {
                 String ip = Util.lanIp();
                 if (ip.isEmpty()) toast("未获取到局域网 IP，请先连接 WiFi");
@@ -724,20 +699,6 @@ public class MainActivity extends Activity {
                               : "未开启（仅本机可访问）");
         }
         if (tvLog != null) tvLog.setText(Util.logText());
-        if (tvAccounts != null) {
-            List<AccountSlot> ls = AccountPool.get().snapshot();
-            if (ls.isEmpty()) {
-                tvAccounts.setText("尚未添加（到「对话页」底栏上方点「＋ 添加」）");
-            } else {
-                AccountSlot a = AccountPool.get().find(AccountVault.activeId(this));
-                int ck = 0;
-                for (AccountSlot x : ls) ck += Util.cookieCount(x.cookies);
-                tvAccounts.setText(ls.size() + " 个 · Cookie " + ck + " 条 · 当前：" + (a == null ? "—" : a.name)
-                        + " · " + (AccountVault.rotateEnabled(this) ? "轮换开" : "轮换关")
-                        + " · 连发上限 " + AccountVault.sendLimit(this));
-            }
-        }
-        refreshAccountBar();
     }
 
     /* ================= 文件选择 ================= */
@@ -776,281 +737,6 @@ public class MainActivity extends Activity {
         }
     }
 
-
-    /* ================= 多账号顶栏 ================= */
-
-    private boolean isTablet() {
-        return getResources().getConfiguration().smallestScreenWidthDp >= 600;
-    }
-
-    private LinearLayout buildAccountBar() {
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.VERTICAL);
-        bar.setBackgroundColor(theme.headerBg());
-
-        HorizontalScrollView hs = new HorizontalScrollView(this);
-        hs.setHorizontalScrollBarEnabled(false);
-        hs.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        accountChips = new LinearLayout(this);
-        accountChips.setOrientation(LinearLayout.HORIZONTAL);
-        accountChips.setGravity(Gravity.CENTER_VERTICAL);
-        accountChips.setPadding(dp(6), dp(6), dp(6), dp(6));
-        hs.addView(accountChips, new LinearLayout.LayoutParams(-2, -2));
-
-        View div = new View(this);
-        div.setBackgroundColor(theme.divider());
-        bar.addView(div, new LinearLayout.LayoutParams(-1, Math.max(1, dp(1))));
-        bar.addView(hs, new LinearLayout.LayoutParams(-1, -2));
-        return bar;
-    }
-
-    private TextView makeChip(String text, boolean active) {
-        TextView t = new TextView(this);
-        t.setText(text);
-        t.setTextSize(isTablet() ? 13.5f : 12.5f);
-        t.setSingleLine(true);
-        t.setGravity(Gravity.CENTER);
-        t.setPadding(dp(12), 0, dp(12), 0);
-        t.setTextColor(active ? 0xFFFFFFFF : theme.text());
-        t.setClickable(true);
-        t.setFocusable(true);
-        t.setBackground(active ? roundedBg(theme.accent(), 18)
-                : strokeBg(theme.cardBg(), theme.divider(), 18));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, dp(isTablet() ? 38 : 32));
-        lp.setMargins(dp(4), 0, dp(4), 0);
-        t.setLayoutParams(lp);
-        return t;
-    }
-
-    private String accountSignature() {
-        StringBuilder sb = new StringBuilder();
-        String active = AccountVault.activeId(this);
-        for (AccountSlot s : AccountPool.get().snapshot()) {
-            sb.append(s.id).append(s.name).append(s.stateText()).append(s.enabled ? 1 : 0).append('|');
-        }
-        sb.append("A=").append(active).append("|add=").append(addingMode ? pendingAddId : "")
-          .append("|n=").append(AccountPool.get().size());
-        return sb.toString();
-    }
-
-    private void refreshAccountBar() {
-        // v1.3.0：多账号已移除，账号栏常驻隐藏
-        if (accountBar != null) accountBar.setVisibility(View.GONE);
-    }
-
-    private void onChipTap(final AccountSlot s) {
-        if (AccountVault.singleMode(this)) { toast("单账号模式已开启，请到控制台关闭后再切号"); return; }
-        if (addingMode) { toast("请先点「保存登录」或「取消」，再切换账号"); return; }
-        final String activeId = AccountVault.activeId(this);
-        if (s.id.equals(activeId)) { toast("当前已是「" + s.name + "」"); return; }
-        toast("正在切换到「" + s.name + "」…");
-        new Thread(() -> {
-            AccountSlot cur = AccountPool.get().find(activeId);
-            boolean ok = AccountSwitcher.switchTo(s, cur, 25000L);
-            if (ok) {
-                AccountVault.setActiveId(MainActivity.this, s.id);
-                AccountPool.get().persist();
-                handler.post(() -> { toast("已切换到「" + s.name + "」"); accountSig = ""; refreshAccountBar(); });
-            } else {
-                handler.post(() -> {
-                    toast("切换失败，已恢复到原账号。可长按「" + s.name + "」选「重新登录」");
-                    accountSig = "";
-                    refreshAccountBar();
-                });
-            }
-        }).start();
-    }
-
-    private void addAccountFlow() {
-        if (addingMode) { toast("正在等待登录保存，点下方「取消」可退出"); return; }
-        Util.log("点击「＋ 添加账号」");
-        AccountPool pool = AccountPool.get();
-        pool.ensureLoaded(this);
-        final String name = "账号 " + (pool.size() + 1);
-        toast("正在保存当前登录态…");
-        new Thread(() -> {
-            AccountPool p = AccountPool.get();
-            AccountSlot cur = p.find(AccountVault.activeId(MainActivity.this));
-            if (cur == null) {
-                cur = p.add("账号 1");
-                AccountVault.setActiveId(MainActivity.this, cur.id);
-            }
-            // 关键：先把当前登录态完整绑定（Cookie + localStorage），绑不到就中止，
-            // 绝不在快照为空的情况下清空页面，否则第一个账号的登录就没了。
-            AccountSwitcher.bindCurrent(cur);
-            p.persist();
-            if (!cur.hasCookie()) {
-                Util.log("添加账号中止：当前账号 Cookie 为空，未做清空");
-                handler.post(() -> toast("当前账号登录态还没就绪，等页面加载完再点一次"));
-                return;
-            }
-            Util.log("已保存「" + cur.name + "」快照：" + Util.cookieCount(cur.cookies) + " 条 Cookie");
-
-            final AccountSlot s = p.add(name);
-            p.persist();
-            handler.post(() -> {
-                pendingAddId = s.id;
-                addingMode = true;
-                accountSig = "";
-                refreshAccountBar();
-                toast("请在页面上登录「" + name + "」，完成后点下方「保存登录」");
-            });
-            AccountSwitcher.prepareForLogin();
-        }, "add-account").start();
-    }
-
-    private void confirmSaveLogin() {
-        final AccountSlot s = AccountPool.get().find(pendingAddId);
-        if (s == null) { addingMode = false; pendingAddId = ""; accountSig = ""; refreshAccountBar(); return; }
-        toast("正在保存登录态…");
-        new Thread(() -> {
-            boolean logged = AccountSwitcher.awaitReady(20000L);
-            if (logged) AccountSwitcher.bindCurrent(s);
-            final boolean ok = logged && s.hasCookie();
-            if (ok) {
-                AccountVault.setActiveId(MainActivity.this, s.id);
-                s.loggedIn = true;
-                AccountPool.get().persist();
-            }
-            handler.post(() -> {
-                addingMode = false;
-                pendingAddId = "";
-                accountSig = "";
-                toast(ok ? ("已保存「" + s.name + "」") : "还没检测到登录，请先完成登录再点保存");
-                refreshAccountBar();
-            });
-        }).start();
-    }
-
-    private void cancelAdd() {
-        final AccountSlot cur = AccountPool.get().find(AccountVault.activeId(this));
-        AccountSlot s = AccountPool.get().find(pendingAddId);
-        if (s != null && !s.hasCookie()) AccountPool.get().remove(s.id);
-        addingMode = false;
-        pendingAddId = "";
-        accountSig = "";
-        refreshAccountBar();
-        if (cur != null && cur.hasCookie()) {
-            new Thread(() -> AccountSwitcher.switchTo(cur, null, 30000L)).start();
-        }
-    }
-
-    private void showAccountMenu(final AccountSlot s) {
-        final String[] items = {"设为当前账号", "重新登录（清除登录态）", "查看登录快照", "重命名",
-                s.enabled ? "停用该账号" : "启用该账号", "删除该账号"};
-        new AlertDialog.Builder(this).setTitle(s.name).setItems(items, (d, which) -> {
-            switch (which) {
-                case 0: onChipTap(s); break;
-                case 1: reloginAccount(s); break;
-                case 2: showAccountSnapshot(s); break;
-                case 3: renameAccount(s); break;
-                case 4:
-                    AccountPool.get().setEnabled(s.id, !s.enabled);
-                    accountSig = ""; refreshAccountBar();
-                    toast(s.enabled ? "已启用" : "已停用");
-                    break;
-                case 5: removeAccount(s); break;
-            }
-        }).show();
-    }
-
-    private void showAccountSnapshot(final AccountSlot s) {
-        String ck = s.cookies == null ? "" : s.cookies;
-        int n = Util.cookieCount(ck);
-        int bytes = ck.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
-        int lsKb = (s.storage == null || s.storage.isEmpty()) ? 0 : (s.storage.length() * 3 / 4) / 1024;
-        String when = s.lastLoginAt == 0 ? "—" : new java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA)
-                .format(new java.util.Date(s.lastLoginAt));
-        String msg = "Cookie：" + n + " 条 / " + bytes + " 字节\n"
-                + "localStorage：" + (lsKb > 0 ? lsKb + " KB" : "未保存") + "\n"
-                + "设备号：" + (s.deviceId == null || s.deviceId.isEmpty() ? "—" : s.deviceId) + "\n"
-                + "上次登录：" + when + "\n"
-                + "累计调用：" + s.totalCalls + "（成功 " + s.okCalls + "）";
-        new AlertDialog.Builder(this).setTitle("「" + s.name + "」登录快照")
-                .setMessage(msg).setPositiveButton("知道了", null).show();
-    }
-
-    private void reloginAccount(final AccountSlot s) {
-        new AlertDialog.Builder(this).setTitle("重新登录「" + s.name + "」")
-                .setMessage("会清空该账号的登录态并回到登录页，登录完成后点下方「保存登录」。")
-                .setPositiveButton("开始", (d, w) -> {
-                    s.cookies = "";
-                    s.loggedIn = false;
-                    AccountPool.get().persist();
-                    AccountVault.setActiveId(MainActivity.this, s.id);
-                    addingMode = true;
-                    pendingAddId = s.id;
-                    accountSig = "";
-                    refreshAccountBar();
-                    new Thread(() -> AccountSwitcher.prepareForLogin()).start();
-                }).setNegativeButton("取消", null).show();
-    }
-
-    private void renameAccount(final AccountSlot s) {
-        final EditText et = new EditText(this);
-        et.setText(s.name);
-        et.setTextColor(theme.text());
-        new AlertDialog.Builder(this).setTitle("重命名").setView(et)
-                .setPositiveButton("保存", (d, w) -> {
-                    AccountPool.get().rename(s.id, et.getText().toString());
-                    accountSig = "";
-                    refreshAccountBar();
-                }).setNegativeButton("取消", null).show();
-    }
-
-    private void removeAccount(final AccountSlot s) {
-        if (AccountPool.get().size() <= 1) { toast("至少保留一个账号"); return; }
-        new AlertDialog.Builder(this).setTitle("删除「" + s.name + "」？")
-                .setMessage("只删除本机保存的登录快照，不影响 DeepSeek 账号本身。")
-                .setPositiveButton("删除", (d, w) -> {
-                    AccountPool.get().remove(s.id);
-                    if (s.id.equals(AccountVault.activeId(MainActivity.this))) {
-                        List<AccountSlot> l = AccountPool.get().snapshot();
-                        if (!l.isEmpty()) AccountVault.setActiveId(MainActivity.this, l.get(0).id);
-                    }
-                    accountSig = "";
-                    refreshAccountBar();
-                    toast("已删除");
-                }).setNegativeButton("取消", null).show();
-    }
-
-    private LinearLayout makeVaultRow(final String name, final String kind) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(7), 0, dp(7));
-        TextView t = new TextView(this);
-        t.setText(name);
-        t.setTextSize(13.5f);
-        t.setTextColor(theme.text());
-        t.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1f));
-        row.addView(t);
-        final TextView v = new TextView(this);
-        v.setText(String.valueOf("limit".equals(kind) ? AccountVault.sendLimit(this) : AccountVault.cooldownMin(this)));
-        v.setTextSize(13.5f);
-        v.setTextColor(theme.accent());
-        row.addView(v);
-        row.setOnClickListener(x -> {
-            final EditText et = new EditText(this);
-            et.setInputType(InputType.TYPE_CLASS_NUMBER);
-            et.setText(v.getText().toString());
-            et.setTextColor(theme.text());
-            new AlertDialog.Builder(this).setTitle("修改 " + name).setView(et)
-                    .setPositiveButton("保存", (d, w) -> {
-                        try {
-                            int n = Integer.parseInt(et.getText().toString().trim());
-                            if ("limit".equals(kind)) AccountVault.setSendLimit(MainActivity.this, n);
-                            else AccountVault.setCooldownMin(MainActivity.this, n);
-                            v.setText(String.valueOf("limit".equals(kind)
-                                    ? AccountVault.sendLimit(MainActivity.this)
-                                    : AccountVault.cooldownMin(MainActivity.this)));
-                            accountSig = "";
-                            refreshAccountBar();
-                        } catch (Exception ignored) {}
-                    }).setNegativeButton("取消", null).show();
-        });
-        return row;
-    }
 
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
 
