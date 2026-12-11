@@ -115,7 +115,10 @@ public final class AccountSwitcher {
                             String now = cm.getCookie(URL);
                             int got = Util.cookieCount(now);
                             int want = Util.cookieCount(kvAll);
-                            if (want > 0) Util.log("Cookie 写回 " + want + " 条，回读 " + got + " 条");
+                            if (want > 0) {
+                                if (got < want) Util.log("警告：Cookie 写回 " + want + " 条但只回读到 " + got + " 条（可能被服务端拒绝或写入失败）");
+                                else Util.log("Cookie 写回 " + want + " 条，回读 " + got + " 条");
+                            }
                         } catch (Throwable ignored) {}
                         l.countDown();
                     }, 260);
@@ -223,10 +226,11 @@ public final class AccountSwitcher {
             return true;
         }
         applyCookies(target.cookies, COOKIE_WAIT_MS);
-        // 只有确实存过 localStorage 快照才还原；否则保持原样（清空有可能带走登录信息）
-        if (target.storage != null && !target.storage.isEmpty()) {
-            writeStorage(target.storage, STORAGE_WAIT_MS);
-        }
+        // 刻意不碰 localStorage：
+        //  1) 登录态在 httpOnly Cookie 里，localStorage 只是前端缓存；
+        //  2) 它可能存着会轮换的会话 token，恢复旧值反而会被服务端判为无效；
+        //  3) 清空它也可能连带清掉登录相关信息。
+        // 切号后让页面按新 Cookie 自己重建即可（v1.1.0 的稳定行为）。
         ApiService.resetProbe();
         WebHost.loadUrl(URL);
         boolean ok = awaitReady(Math.min(timeoutMs, 15000L));
@@ -255,9 +259,8 @@ public final class AccountSwitcher {
     public static void bindCurrent(AccountSlot s) {
         if (s == null) return;
         snapshot(s);
-        s.storage = readStorage();          // 一并保存 localStorage（须在后台线程调用）
-        android.content.Context ctx = AccountPool.get().ctx();
-        if (ctx != null) AccountVault.saveStorage(ctx, s.id, s.storage);
+        // 保存成功后立刻给当前 Cookie 补写实效期（原地覆盖，不清空）
+        if (s.hasCookie()) refreshCookieExpiry(s.cookies);
         final CountDownLatch l = new CountDownLatch(1);
         WebHost.runOnMain(() -> {
             WebView wv = WebHost.get();
