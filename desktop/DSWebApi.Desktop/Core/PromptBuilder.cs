@@ -135,42 +135,74 @@ public static class PromptBuilder
     {
         string text = r.text ?? "";
         if (text.Length <= maxChars) return;
-        const int RESERVE = 160;                       // 省略标记预留
-        long budget = Math.Max(512, maxChars - RESERVE);
+        const int RESERVE = 240;                       // 省略标记预留
+        long budget = Math.Max(600, maxChars - RESERVE);
 
         // head = 从「【系统指令】」到第一个空行（系统提示 + 工具协议），尽量完整保留，避免工具 schema 被截半
         string head = "";
         string body = text;
         if (text.StartsWith("【系统指令】"))
         {
-            int cut = text.IndexOf("\n\n", 6);
+            int cut = text.IndexOf("\n\n", 6, StringComparison.Ordinal);
             if (cut > 0) { head = text.Substring(0, cut); body = text.Substring(cut + 2); }
         }
-        long headBudget = Math.Min(head.Length, (long)Math.Floor(budget * 0.45));
-        long bodyBudget = budget - headBudget;
-        if (bodyBudget < 0) bodyBudget = 0;
-
+        long headBudget = Math.Min(head.Length, (long)Math.Floor(budget * 0.40));
+        long bodyBudget = Math.Max(0, budget - headBudget);
         string headOut = head.Length > headBudget ? head.Substring(0, (int)headBudget) : head;
-        string bodyOut = body;
-        if (body.Length > bodyBudget)
+
+        long tailBudget = (long)Math.Floor(bodyBudget * 0.60);
+        string tailOut;
+        string midOut = "";
+        if (body.Length <= bodyBudget)
         {
-            int keep = (int)bodyBudget;
-            int start = body.Length - keep;            // 保留尾部（最近回合）
-            int nl = body.IndexOf("\n\n", start);
-            if (nl >= 0 && nl - start <= 800) start = nl + 2;
-            else { int nl2 = body.IndexOf('\n', start); if (nl2 >= 0 && nl2 - start <= 240) start = nl2 + 1; }
-            if (start < 0) start = 0;
-            if (start > body.Length) start = body.Length;
-            bodyOut = body.Substring(start);
+            tailOut = body;
         }
-        long omitted = (head.Length - headOut.Length) + (body.Length - bodyOut.Length);
+        else
+        {
+            int tailStart = (int)Math.Max(0, body.Length - tailBudget);
+            int nl = body.IndexOf("\n\n", tailStart, StringComparison.Ordinal);
+            if (nl >= 0 && nl - tailStart <= 800) tailStart = nl + 2;
+            else { int nl2 = body.IndexOf('\n', tailStart); if (nl2 >= 0 && nl2 - tailStart <= 240) tailStart = nl2 + 1; }
+            tailStart = Math.Min(tailStart, body.Length);
+            tailOut = body.Substring(tailStart);
+            string mid = body.Substring(0, tailStart);
+            midOut = SampleMiddle(mid, bodyBudget - tailOut.Length);
+        }
+
+        long omitted = Math.Max(0, text.Length - headOut.Length - midOut.Length - tailOut.Length);
         var sb = new StringBuilder();
         if (headOut.Length > 0) sb.Append(headOut).Append("\n\n");
-        sb.Append("[上下文过长：已自动省略约 ").Append(omitted).Append(" 字符，仅保留系统指令与最近对话]\n\n");
-        sb.Append(bodyOut);
+        if (midOut.Length > 0)
+            sb.Append(midOut).Append("\n[……中间约 ").Append(omitted)
+              .Append(" 字符过长，已按行抽样压缩，仅保留各行要点……]\n\n");
+        else
+            sb.Append("[上下文过长：已自动省略约 ").Append(omitted)
+              .Append(" 字符，仅保留系统指令与最近对话]\n\n");
+        sb.Append(tailOut);
         r.text = sb.ToString().Trim();
         r.truncated = true;
         r.omittedChars = omitted;
+    }
+
+    /// <summary>中段压缩：按行抽样保留骨架，而不是把中间整段丢掉（模型仍能看到每段要点）。</summary>
+    private static string SampleMiddle(string mid, long budget)
+    {
+        if (budget <= 0 || mid.Length == 0) return "";
+        if (mid.Length <= budget) return mid;
+        string[] lines = mid.Split('\n');
+        int n = lines.Length;
+        if (n <= 1) return mid.Substring(0, (int)Math.Min(mid.Length, budget));
+        int keepLines = (int)Math.Max(1L, budget / 80);          // 每行按 80 字符均摊
+        int step = Math.Max(1, n / Math.Max(1, keepLines));
+        var sb = new StringBuilder();
+        for (int i = 0; i < n; i += step)
+        {
+            string ln = lines[i];
+            if (ln.Length > 200) ln = ln.Substring(0, 200) + "…";
+            if (sb.Length + ln.Length + 1 > budget) break;
+            sb.Append(ln).Append('\n');
+        }
+        return sb.ToString();
     }
 
     private static string BuildStateless(JArr messages, string toolBlock, string formatBlock, Result r)

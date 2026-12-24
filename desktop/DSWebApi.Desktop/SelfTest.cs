@@ -639,7 +639,7 @@ internal static class SelfTest
             var r = PromptBuilder.Build(req, true, 1200, 0);
             Check("Z21 超长 prompt 中段截断",
                 r.truncated && r.text.Length <= 1200
-                && r.text.Contains("已自动省略") && r.text.Contains("尾部最新内容")
+                && (r.text.Contains("已按行抽样压缩") || r.text.Contains("已自动省略")) && r.text.Contains("尾部最新内容")
                 && r.text.Contains("【系统指令】"),
                 "len=" + r.text.Length + " truncated=" + r.truncated);
         }
@@ -648,6 +648,16 @@ internal static class SelfTest
             var req = (JObj)Json.TryParse("{\"messages\":[{\"role\":\"user\",\"content\":\"你好\"}]}");
             var r = PromptBuilder.Build(req, true, 100000, 0);
             Check("Z22 未超长不改写", !r.truncated && r.text.Contains("你好"), "len=" + r.text.Length);
+        }
+        {
+            // Z25 中部按行抽样：多行历史被压缩时仍保留若干中间行（而不是整段丢掉）
+            var sb2 = new StringBuilder();
+            for (int i = 0; i < 400; i++) sb2.Append("第").Append(i).Append("行内容要点-").Append('x', 40).Append('\n');
+            var req25 = (JObj)Json.TryParse("{\"messages\":[{\"role\":\"user\",\"content\":\"" + sb2.ToString().Replace("\n", "\\n") + "\"}]}");
+            var r25 = PromptBuilder.Build(req25, true, 3000, 0);
+            Check("Z25 中部按行抽样保留中间要点",
+                r25.truncated && r25.text.Contains("已按行抽样压缩") && r25.text.Contains("第0行") && r25.text.Contains("已按行抽样压缩"),
+                "len=" + r25.text.Length + " truncated=" + r25.truncated);
         }
         {
             // Z23 图片附件超上限：只保留最近的 N 张，记录被略过数

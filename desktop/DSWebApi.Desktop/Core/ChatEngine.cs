@@ -472,6 +472,7 @@ public sealed class ChatEngine : HttpServer.IRouter, WebBridge.IStatusListener
         o.Set("accounts", (long)AccountPool.I.Snapshot().Count);
         o.Set("endpoint", "http://127.0.0.1:" + Port + "/v1");
         o.Set("lan_endpoint", LanUrl);
+        o.Set("prompt_limit_chars", (long)Prefs.MaxPromptChars);
         res.SendJson(o.ToJson());
     }
 
@@ -535,7 +536,7 @@ public sealed class ChatEngine : HttpServer.IRouter, WebBridge.IStatusListener
         catch (Exception e) { res.SendJson(400, ErrJson("Bad request: " + e.Message, "invalid_request_error")); return; }
 
         // 上限保护提示（超长 prompt 中段截断 / 图片附件超出数量上限只保留最近 N 张）
-        if (pb.truncated) Log.Write("prompt 超长，已中段截断：省略约 " + pb.omittedChars + " 字符（保留系统指令与最近对话）");
+        if (pb.truncated) Log.Write("prompt 超长，已按行抽样压缩中段：省略约 " + pb.omittedChars + " 字符（保留系统指令与最近对话）");
         if (pb.omittedImages > 0) Log.Write("附件图片超出上限，已略过最早 " + pb.omittedImages + " 张（本次只带 " + pb.attachments.Count + " 张）");
 
         if (pb.toolNames.Count > 0) _lastToolNames = new HashSet<string>(pb.toolNames, StringComparer.OrdinalIgnoreCase);

@@ -5,7 +5,7 @@
 
 - 运行时：**.NET 8 + WinForms + Microsoft Edge WebView2**（Chromium 内核，质量与兼容性优于旧 IE 内核 WebBrowser / 旧 Electron 方案）
 - 发布形态：**单文件自包含 exe**（用户机无需安装 .NET 运行时）
-- 版本：跟随 APK（当前 **v1.0.5**，含嵌套 JSON 转义修复与「正文标记不吞内容」修复）
+- 版本：**v1.0.14**（上下文上限与 APK 对齐：单次输入默认 38000 字符，超出时中段按行抽样压缩）
 
 ---
 

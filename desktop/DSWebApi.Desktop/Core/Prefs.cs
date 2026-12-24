@@ -19,8 +19,21 @@ public static class Prefs
                 var v = Json.TryParse(t);
                 if (v is JObj o) { lock (_lk) _data = o; }
             }
+            Migrate();
         }
         catch (Exception e) { Log.Write("读取设置失败(用默认值): " + e.Message); }
+    }
+
+    /// <summary>旧版默认值迁移：2026-11 起网页端单次输入上限收紧到约 4 万字，旧的 1500000 必然被拒。</summary>
+    private static void Migrate()
+    {
+        if (!_data.Has("max_prompt_chars")) return;
+        int v = GetInt("max_prompt_chars", 38000);
+        if (v > 100000)
+        {
+            Set("max_prompt_chars", 38000);
+            Log.Write("迁移设置：max_prompt_chars " + v + " → 38000（网页端单次输入上限已收紧到约 4 万字）");
+        }
     }
 
     public static void Save()
@@ -83,8 +96,9 @@ public static class Prefs
     public static bool AutoNewChat { get => GetBool("auto_newchat", true); set => Set("auto_newchat", value); }
     public static int ContextTokens { get => GetInt("context_tokens", 1000000); set => Set("context_tokens", value); }
     public static int NewChatThreshold { get => GetInt("newchat_threshold", 70); set => Set("newchat_threshold", value); }
-    /// <summary>单请求 prompt 字符上限（超出做中段截断；0 = 不限制）。网页端硬上限约 2621440 字符，默认留约 43% 余量。</summary>
-    public static int MaxPromptChars { get => GetInt("max_prompt_chars", 1500000); set => Set("max_prompt_chars", value); }
+    /// <summary>单请求 prompt 字符上限（超出按行抽样压缩中段；0 = 不限制）。
+    /// 2026-11 起网页端把 C 端单次输入压到约 4 万字，默认取 38000 留余量；旧值 1500000 会被上游拒绝。</summary>
+    public static int MaxPromptChars { get => GetInt("max_prompt_chars", 38000); set => Set("max_prompt_chars", value); }
     /// <summary>单请求图片附件数量上限（只保留最近 N 张；0 = 不限制）。网页端实测成功 40 张、失败 52 张，默认取 40。</summary>
     public static int MaxRefImages { get => GetInt("max_ref_images", 40); set => Set("max_ref_images", value); }
 
